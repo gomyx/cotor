@@ -1,107 +1,72 @@
 # cotor
 
-cotor: point it at your URLs, get a list of data uri findings, nothing more.
+Temporary directory cleanup tool: cotor removes stale scratch files safely, with rules about age, ownership and use.
 
-cotor - data uri for URLs, in Python
+## The dangerous one liner
 
+The usual answer is a `find` command with `-delete`, copied from memory into a scheduled job. It removes sockets that running services need, follows a mistake in a variable into the wrong directory and deletes a file that a long job created last week and is still writing. cotor is the cautious version.
 
-## Documentation
-
-- [Usage guide](./USAGE.md): commands, flags and exit codes
-- [Design notes](./DESIGN.md): scope and the decisions behind the output format
-- [FAQ](./FAQ.md): common questions about data uri
-- [Changelog](./CHANGELOG.md): what changed in each release
-- [Examples](./EXAMPLES.md): sample inputs and the reports they produce
-- [Releases](https://github.com/gomyx/cotor/releases) and [wiki](https://github.com/gomyx/cotor/wiki)
-
-## Motivation
-
-It is easy to assume this is solved. It is not: query parameter order is not significant to most servers but breaks naive caching, while internationalized domain names are compared in punycode form.
-
-## Getting it
+## Usage
 
 ```sh
-pip install git+https://github.com/gomyx/cotor
+cotor /tmp/builds --older 3d
+cotor --config sweep.toml --apply
 ```
 
-Single file, standard library only. Works on Python 3.10 or newer.
+Without `--apply` it only reports.
 
-## Running it
+## Safety rules
 
-```sh
-python -m cotor sample.url
-```
+- Files open by any process are skipped.
+- Sockets, pipes and device nodes are never removed.
+- Symbolic links are removed as links and never followed.
+- Mount points are not crossed.
+- A short list of paths such as the root and home directories is refused outright.
 
-From code:
+## Deciding age
 
-```python
-from main import run
+Access time is unreliable on many systems because it is disabled for performance. cotor uses the newest of modification and change times, and treats a directory as young if anything inside it is young. An extracted archive keeps old modification times from its source, which is why change time is consulted: it reflects when the file arrived here.
 
-code = run(["--fail-fast", "sample.url"])
-raise SystemExit(code)
-```
+## Races
 
-Exit codes: 0 clean, 1 findings, 2 unreadable input.
+In a shared directory another user can swap a folder for a link between the check and the removal. Deletion walks the tree using directory file descriptors and refuses to follow links at every step, so the swap cannot redirect it.
 
-## Flags
+## Quarantine
 
-| Option | Effect |
-|---|---|
-| `--format ndjson` | one JSON object per finding |
-| `--fail-fast` | stop at the first finding |
-| `-` | read from stdin |
+`--quarantine 7d` moves items to a holding area instead of deleting them, preserving their original paths, and purges them after the period. `cotor restore` brings something back. This costs disk space, which may be the thing you were short of.
 
-## What it catches
+## Configuration
 
-- The WHATWG URL standard and RFC 3986 parse some inputs differently.
-- Percent-encoding is case-insensitive in hex digits but many tools compare bytes.
-- A path of /a/../b normalizes to /b, which some proxies skip.
+Rules may be set per subdirectory, with patterns to always keep. The first matching rule applies, and `--explain` shows which one decided a given file.
 
-## Questions
+## Reporting
 
-**Will it modify my URLs?**
-No. `--write` creates a separate file and leaves the original alone.
+The summary gives counts and bytes reclaimed, and lists what was skipped and why. A file that is skipped as open for many runs in a row is highlighted, since it often belongs to a stuck process.
 
-**Does it work in pipelines?**
-That is the main use. Check the exit code, or parse the ndjson.
+## Exit status
 
-**How big can inputs be?**
-Inputs are processed URL by URL, so size is bounded by disk, not memory.
+0 on success, 1 if some removals failed, 2 for a refused or invalid target.
 
+## Installing
 
-## Known gaps
+One script and Python 3.9, scheduled by whatever you already use.
 
-Malformed URLs are flagged, not repaired.
+## Empty directories
 
-## Helping out
+Folders left empty by a run are removed only if they are themselves old enough, so a job that has just created its working directory does not find it gone. `--keep-dirs` leaves the structure in place entirely.
 
-Bug reports with a tiny reproducing URL get fixed first.
+## Logging
 
-## Notes on URLs
+Every removal is written with its size, age and the rule responsible. When someone asks where their file went, that log answers, and it is the reason to keep it for longer than the files themselves lived.
 
-Query parameter order is not significant to most servers but breaks naive caching. Internationalized domain names are compared in punycode form. The WHATWG URL standard and RFC 3986 parse some inputs differently. Percent-encoding is case-insensitive in hex digits but many tools compare bytes. A path of /a/../b normalizes to /b, which some proxies skip. Default ports (80, 443) are usually dropped in canonical form.
+## Testing rules
 
-## Sample output
+Create a scratch tree, set the clock forward with `--now` and read the plan. No real deletion is needed to see what a month would do.
 
-```
-cotor [note] URL #1: query parameter order is not significant to most servers but
-cotor [repair] URL #2: internationalized domain names are compared in punycode form
-cotor [repair] URL #3: the WHATWG URL standard and RFC 3986 parse some inputs diffe
-cotor [pass] URL #4: percent-encoding is case-insensitive in hex digits but many 
-cotor [repair] URL #5: a path of /a/../b normalizes to /b, which some proxies skip
-cotor [repair] URL #6: default ports (80, 443) are usually dropped in canonical for
-cotor [note] URL #7: query parameter order is not significant to most servers but
-cotor [note] URL #8: internationalized domain names are compared in punycode form
-```
+## Network storage
 
-## Tests
+On shared mounts other hosts may hold files open where this machine cannot see them. Use a longer age there and prefer quarantine.
 
-Each rule has a fixture under tests/ and an expected report; the runner diffs them exactly. A fixed bug gets a new fixture.
+## Full disks
 
-## Choices made
-
-Ambiguity is reported, never guessed. Flags only, no config file. Strict by default, with flags to loosen.
-
-## History
-
-- v0.1.0: initial tagged release.
+`--until-free 10G` removes the oldest eligible items only until that much space is available and then stops. This keeps recent caches warm while still relieving pressure.
